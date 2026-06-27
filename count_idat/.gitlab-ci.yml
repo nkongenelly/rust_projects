@@ -1,0 +1,124 @@
+stages:
+  - build
+  - test
+  - lint
+  - package
+
+variables:
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+
+cache:
+  # Use Cargo.lock to drive cache invalidation: when Cargo.lock changes the cache is refreshed.
+  key:
+    files:
+      - Cargo.lock
+  paths:
+    - .cargo/registry
+    - .cargo/git
+    - target
+  policy: pull-push
+
+# -----------------------------
+# Linux build template
+# -----------------------------
+.build_linux:
+  image: 
+    name: rust:$RUST_VERSION-slim
+    entrypoint: [""]
+  before_script:
+    - apt-get update && apt-get install -y pkg-config libssl-dev
+    - rustc --version
+    - cargo --version
+
+# -----------------------------
+# Build (Linux)
+# -----------------------------  
+build:
+  extends: .build_linux
+  stage: build
+  # Run build only when code is merged to `main` (trunk-based flow)
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: on_success
+    - when: never
+  script:
+    - cargo fetch --locked
+    - cargo build --locked
+  artifacts:
+    when: always  
+    paths:
+      - target/count_idat
+    expire_in: 1 week
+
+# -----------------------------
+# Test (Linux)
+# -----------------------------
+test:
+  extends: .build_linux
+  stage: test
+  needs: [] #To run in parallel with 'lint' job
+  # Run tests on branch pushes
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+  script:
+    - cargo test --test integration --locked --all -- --nocapture
+
+# -----------------------------
+# Lint (Linux)
+# -----------------------------
+lint:
+  extends: .build_linux
+  stage: lint
+  needs: [] #To run in parallel with 'test' job
+  script:
+    - rustup component add clippy
+    - cargo fmt -- --check
+    - cargo clippy --all-targets --all-features -- -D warnings
+
+# -----------------------------
+# Package Linux
+# -----------------------------
+package_linux:
+  extends: .build_linux
+  stage: package
+  # Package manually on main (manual button) to produce linux artifact
+  rules:
+    - when: manual
+  script:
+    - cargo build --release --locked
+    - ls -l target/release  # Confirms the package exists
+  artifacts:
+    paths:
+      - target/release/count_idat
+
+# -----------------------------
+# Windows build template
+# -----------------------------
+.build_windows:
+  image: docker:latest
+  services:
+    - docker:dind
+  variables:
+    DOCKER_DRIVER: overlay2
+
+# -----------------------------
+# Package Windows
+# -----------------------------
+package_windows:
+  extends: .build_windows
+  stage: package
+  # Package manually on main (manual button) to produce linux artifact
+  rules:
+    - when: manual
+  script:
+    # Build custom image locally
+    - docker build -t rust-win-builder .
+    # Create an output directory for artifacts
+    - mkdir -p output
+    # Run the container and copy the built binary out using a bind mount
+    - docker run --rm -v "$CI_PROJECT_DIR/output:/out" rust-win-builder bash -c "cp target/x86_64-pc-windows-gnu/release/*.exe /out/"
+    - ls -l output  # Confirms package exists
+  artifacts:
+    paths:
+      - output/count_idat.exe
+
